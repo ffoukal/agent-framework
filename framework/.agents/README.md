@@ -82,7 +82,7 @@ En cualquier CLI sin slash commands sirve el prompt equivalente:
 
 ```text
 tu sesión (cualquier modelo)          paga solo dispatch + reportes cortos
- └── orchestrator (subagente, modelo fast por adapter)
+ └── orchestrator (subagente, modelo standard por adapter, sin herramientas de edición)
       ├── despacha cada fase como subagente anidado (modelo por adapter)
       │     planner · debugger · explorer · implementer · reviewer ·
       │     security-reviewer · pr-splitter · release-manager
@@ -145,6 +145,11 @@ implement: cada `### Tn` lleva `verify` (comando ejecutable), `state`
 `status`, `check`), nunca a mano. El script impone dos reglas que si no, nadie
 recuerda: **WIP=1** (una sola Task `active`) y **nada pasa a `done` sin evidencia** —
 y el implementer nunca promueve su propia Task, la cierra el orchestrator.
+El orchestrator **no implementa**: su adapter no tiene Edit/Write, escribe solo por
+`agent-plan` y `agent-progress`, y si un `verify` falla redespacha un implementer (al
+segundo fallo, la Task queda `blocked`). En `commits.mode: agent` los commits de
+boundary van por `agent-commit`, que rechaza dejar cambios afuera y anota el SHA en
+`## Commits` (append-only, lo que chequea `agent-task-check`).
 
 ## Simplificación periódica del harness
 

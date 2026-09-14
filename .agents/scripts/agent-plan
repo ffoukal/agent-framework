@@ -181,9 +181,35 @@ case "$CMD" in
       case "$_cur" in ''|-|—|TODO)
         echo "FAIL: refusing to mark $_t done without evidence." >&2
         echo "  Run the Task's verify command, then:" >&2
-        echo "    agent-plan set $_t done \"<sha> · <compact result>\"" >&2
+        echo "    agent-plan set $_t done \"<sha> · <compact result>\"   (committed: SHA in base_commit..HEAD)" >&2
+        echo "    agent-plan set $_t done \"uncommitted · <compact result>\"   (mid-boundary)" >&2
         exit 1 ;;
       esac
+    fi
+
+    # Evidence that leads with a SHA must point at a real commit of THIS task
+    # (base_commit..HEAD). Work not committed yet is recorded as "uncommitted · <result>".
+    if [ "$_state" = "done" ] && [ -n "$_ev" ]; then
+      _sha=$(printf '%s' "$_ev" | awk '{print $1}')
+      if printf '%s' "$_sha" | grep -qE '^[0-9a-f]{7,40}$'; then
+        _tid=$(resolve_task "$TASK_OVERRIDE")
+        _base=$(fm_get "$AGENTS_DIR/tasks/$_tid/progress.md" base_commit)
+        if ! git -C "$REPO_ROOT" cat-file -e "$_sha^{commit}" 2>/dev/null; then
+          echo "FAIL: evidence SHA $_sha is not a commit in this repo." >&2
+          echo "  If the Task's changes are not committed yet: agent-plan set $_t done \"uncommitted · <result>\"" >&2
+          exit 1
+        fi
+        if ! git -C "$REPO_ROOT" merge-base --is-ancestor "$_sha" HEAD 2>/dev/null; then
+          echo "FAIL: evidence SHA $_sha is not on the current branch (not an ancestor of HEAD)." >&2
+          exit 1
+        fi
+        if ! fm_is_null "$_base" && [ "$_base" != "none" ] \
+           && git -C "$REPO_ROOT" merge-base --is-ancestor "$_sha" "$_base" 2>/dev/null; then
+          echo "FAIL: evidence SHA $_sha predates this task (base_commit $_base) — it cannot contain $_t's work." >&2
+          echo "  If the Task's changes are not committed yet: agent-plan set $_t done \"uncommitted · <result>\"" >&2
+          exit 1
+        fi
+      fi
     fi
 
     if [ "$_state" = "active" ]; then

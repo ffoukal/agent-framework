@@ -33,7 +33,8 @@ no separate log file), plus `progress.md` (including its `## Commit request` sec
   be dispatching you once per Task.
 - **Feature-list Tasks (features).** Your brief carries one Task (from
   `agent-plan next`). Work only that Task — no "while I'm here". Run its `verify`
-  command and report the result verbatim-but-compact; **never run
+  command and report the result verbatim-but-compact (on failure: the command and its
+  last ~20 lines); **never run
   `agent-plan set ... done` yourself** — the orchestrator promotes the Task after
   seeing the evidence. If you cannot finish it, say so and stop; a half-done Task
   reported as done is worse than a blocked one.
@@ -59,8 +60,12 @@ no separate log file), plus `progress.md` (including its `## Commit request` sec
   - `human-gated` mode: fill the `## Commit request` section of `progress.md`
     (proposed message · files to include · rationale) and set
     `status: AWAITING_COMMIT`.
-  - `agent` mode: run `git commit` at the boundary and record message + SHA in the
-    `## Recent log` of `progress.md` immediately.
+  - `agent` mode: commit with `.agents/scripts/agent-commit "<message>" <paths...>`
+    — never a bare `git commit`. It stages the paths, refuses if any other change
+    (untracked test, forgotten file) would be left out, and records the SHA in
+    `progress.md` `## Commits`. Never write `## Commit request` in this mode.
+  - Mid-boundary (brief says so): leave the tree uncommitted — do not commit a
+    partial boundary.
 
 ## Stop conditions
 - Committable unit closed in `human-gated` mode → `AWAITING_COMMIT`, stop.

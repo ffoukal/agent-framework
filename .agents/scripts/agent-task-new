@@ -65,6 +65,19 @@ for f in task.md progress.md; do
     "$file" > "$file.tmp" && mv "$file.tmp" "$file"
 done
 
+# In agent commit mode the Commit request section is never used — say so up front, so
+# no agent mistakes it for a place to write.
+MODE=$(grep -E '^[[:space:]]*mode:' "$AGENTS_DIR/project/config.yml" 2>/dev/null | head -1 \
+  | sed 's/#.*//' | sed 's/.*mode:[[:space:]]*//' | awk '{print $1}')
+if [ "$MODE" = "agent" ]; then
+  file="$TASK_DIR/progress.md"
+  awk '
+    /^## Commit request[[:space:]]*$/ { f = 1 }
+    f && /^None\.[[:space:]]*$/ { print "N/A (agent mode — commit with .agents/scripts/agent-commit)"; f = 0; next }
+    /^## / && !/^## Commit request/ { f = 0 }
+    { print }' "$file" > "$file.tmp" && mv "$file.tmp" "$file"
+fi
+
 file="$TASK_DIR/task.md"
 awk -v goal="$GOAL" '
   { print }

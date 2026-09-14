@@ -5,6 +5,40 @@ match `.agents/VERSION` and the GitHub release tags (`vX.Y.Z`).
 
 ## Unreleased
 
+### Fix: the orchestrator implemented code, returned early, and lost commits
+
+Field report (feature task, Claude Code, `commits.mode: agent`): the orchestrator
+edited source itself after a failed verify, returned after boundary Tasks that were not
+gates, and left commits unrecorded or pointed Task evidence at the wrong SHA.
+
+- **Enforced, not advisory:** the generated orchestrator adapter now has
+  `disallowedTools: Edit, Write, NotebookEdit`. Its writes go through scripts: new
+  `agent-progress` (`set phase|status|owner|stop_at`, `log` with auto-trim to 5) and
+  `agent-plan set`.
+- **Failed verify:** `orchestrating-agents` now says what to do — never fix it; one
+  fresh implementer retry with the failure, then `blocked` and return.
+- **Dispatch is the request:** `/task` and the orchestrator role state that the human
+  explicitly asked for subagent dispatch (overriding generic "don't spawn agents"
+  guidance) and that dispatch is async — wait for the notification, never return while
+  a child runs.
+- **Gate contradiction removed:** in `agent` mode a boundary-closing Task commits and
+  the loop continues; it is a gate only in `human-gated`.
+- **Model:** orchestrator default tier `fast/low` → `standard/medium` in
+  `project-template/config.yml`. Existing repos own their `config.yml`: bump it by hand,
+  then run `agent-models-sync`.
+- **Commits:** new `agent-commit` — the only agent-mode commit path. It refuses if any
+  change would be left out of the boundary (`--leave <path>` for deliberate exclusions)
+  and records `<sha> <subject>` in a new append-only `progress.md` `## Commits`
+  section. `agent-task-check` matches commits against that section, so rotating the
+  Recent log no longer breaks it (older progress.md files keep working; `agent-commit`
+  adds the section when missing).
+- **Evidence:** `agent-plan set Tn done "<sha> · ..."` rejects a SHA that is not a
+  commit, not on HEAD, or predates `base_commit`; mid-boundary Tasks use
+  `"uncommitted · <result>"`.
+- **Commit request in agent mode:** `agent-task-new` writes `N/A (agent mode ...)` there,
+  and `agent-task-check` explains the section is unused instead of a generic failure.
+- Tests for all of the above in `tests/task-scripts.sh`.
+
 ### Fix: fresh `feature` tasks failed `agent-task-check`
 
 - `agent-task-check` decided whether a feature had a plan with a regex that did not

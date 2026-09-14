@@ -65,5 +65,76 @@ else
   pass "agent-plan resolves a plan: link with a trailing comment"
 fi
 
+# 6. The orchestrator adapter cannot edit files; phase agents cannot dispatch.
+if grep -q '^disallowedTools: Edit, Write, NotebookEdit$' "$DEST/.claude/agents/orchestrator.md" \
+   && grep -q '^disallowedTools: Agent$' "$DEST/.claude/agents/implementer.md"; then
+  pass "orchestrator adapter denies edit tools; phase agents deny Agent"
+else
+  failt "orchestrator adapter denies edit tools; phase agents deny Agent" "$(head -6 "$DEST/.claude/agents/orchestrator.md")"
+fi
+
+# 7. agent-progress: set rewrites frontmatter (keeping comments); log trims to 5.
+"$S/agent-progress" set status IN_PROGRESS --task feat >/dev/null
+for i in 1 2 3 4 5 6 7; do "$S/agent-progress" log orchestrator "entry $i" --task feat >/dev/null; done
+P="$DEST/.agents/tasks/feat/progress.md"
+N=$(awk '/^## Recent log/{f=1;next} f&&/^## /{exit} f&&/^### /{n++} END{print n+0}' "$P")
+if grep -qE '^status: IN_PROGRESS +# READY' "$P" && [ "$N" -eq 5 ] \
+   && grep -q 'entry 7' "$P" && ! grep -q 'entry 2$' "$P"; then
+  pass "agent-progress set keeps comments; log keeps the newest 5"
+else
+  failt "agent-progress set keeps comments; log keeps the newest 5" "$(cat "$P")"
+fi
+
+# 8. Agent mode: fresh task marks Commit request N/A and passes the check.
+#    (Run from inside the scratch repo: base_commit and the commit checks use cwd git.)
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+cd "$DEST"
+sed -i.bak -E 's/^([[:space:]]*mode:[[:space:]]*)human-gated/\1agent/' .agents/project/config.yml
+git add -A >/dev/null && git commit -q -m "chore: install"
+"$S/agent-task-new" agentmode "goal" >/dev/null 2>&1
+AP="$DEST/.agents/tasks/agentmode/progress.md"
+if grep -q '^N/A (agent mode' "$AP" && OUT=$("$S/agent-task-check" agentmode 2>&1); then
+  pass "agent-mode task marks Commit request N/A and passes agent-task-check"
+else
+  failt "agent-mode task marks Commit request N/A and passes agent-task-check" "${OUT:-$(cat "$AP")}"
+fi
+
+# 9. agent-commit refuses to leave an untracked file out of the boundary, and --leave
+#    lets a deliberate exclusion through.
+echo a > a.txt; echo t > a_test.txt; mkdir -p docs/tasks; echo r > docs/tasks/resume.md
+if OUT=$("$S/agent-commit" "feat: a" a.txt --leave docs/tasks --task agentmode 2>&1); then
+  failt "agent-commit refuses left-out changes" "$OUT"
+elif printf '%s' "$OUT" | grep -q 'a_test.txt' && ! printf '%s' "$OUT" | grep -q 'resume.md'; then
+  pass "agent-commit refuses left-out changes (honoring --leave)"
+else
+  failt "agent-commit refuses left-out changes (honoring --leave)" "$OUT"
+fi
+
+# 10. agent-commit records the SHA in ## Commits, and the commit check still passes
+#     after the Recent log rotates.
+OUT=$("$S/agent-commit" "feat: a" a.txt a_test.txt --leave docs/tasks --task agentmode 2>&1)
+SHA=$(git rev-parse --short=7 HEAD)
+for i in 1 2 3 4 5 6; do "$S/agent-progress" log implementer "rot $i" --task agentmode >/dev/null; done
+if grep -q "^- $SHA feat: a" "$AP" && OUT2=$("$S/agent-task-check" agentmode 2>&1); then
+  pass "agent-commit records ## Commits; commit check survives log rotation"
+else
+  failt "agent-commit records ## Commits; commit check survives log rotation" "$OUT
+${OUT2:-}"
+fi
+
+# 11. agent-plan set done rejects a SHA that predates the task, accepts "uncommitted".
+printf '# Plan\n\n## Tasks\n### T1 — thing\n- verify: true\n- state: active\n- evidence: -\n' > docs/plans/p.md
+sed -i.bak -E 's|^plan:.*|plan: docs/plans/p.md|' .agents/tasks/agentmode/task.md
+OLD=$(git rev-list --max-parents=0 HEAD | cut -c1-7)
+if OUT=$("$S/agent-plan" set T1 done "$OLD · ok" --task agentmode 2>&1); then
+  failt "agent-plan rejects evidence SHA older than base_commit" "$OUT"
+elif OUT=$("$S/agent-plan" set T1 done "uncommitted · ok" --task agentmode 2>&1) \
+     && OUT=$("$S/agent-plan" set T1 done "$SHA · ok" --task agentmode 2>&1); then
+  pass "agent-plan rejects a pre-task SHA; accepts uncommitted and a task commit"
+else
+  failt "agent-plan accepts uncommitted and a task commit" "$OUT"
+fi
+cd "$ROOT"
+
 [ "$FAILS" -eq 0 ] && echo "All task-script tests passed." || echo "$FAILS test(s) failed." >&2
 [ "$FAILS" -eq 0 ]

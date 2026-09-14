@@ -201,12 +201,10 @@ if [ -f "$PROGRESS" ]; then
   CR_SECTION=$(awk '/^## Commit request[[:space:]]*$/{f=1; next} f && /^## /{exit} f{print}' "$PROGRESS" \
     | sed '/<!--/,/-->/d')
   CR_EMPTY=1
-  if [ -n "$(printf '%s' "$CR_SECTION" | tr -d '[:space:]')" ] \
-     && ! printf '%s\n' "$CR_SECTION" | grep -qiE '^[[:space:]]*None\.?[[:space:]]*$'; then
-    # section has real content beyond "None."
-    CR_CONTENT=$(printf '%s\n' "$CR_SECTION" | grep -vE '^[[:space:]]*None\.?[[:space:]]*$' | tr -d '[:space:]')
-    [ -n "$CR_CONTENT" ] && CR_EMPTY=0
-  fi
+  # "None." and "N/A ..." (agent mode) both count as empty
+  CR_CONTENT=$(printf '%s\n' "$CR_SECTION" \
+    | grep -viE '^[[:space:]]*(None\.?|N/A.*)[[:space:]]*$' | tr -d '[:space:]' || true)
+  [ -n "$CR_CONTENT" ] && CR_EMPTY=0
   if [ "$STATUS" = "AWAITING_COMMIT" ]; then
     if [ "$MODE" = "agent" ]; then
       fail "status AWAITING_COMMIT is only valid in human-gated mode"
@@ -215,7 +213,9 @@ if [ -f "$PROGRESS" ]; then
       fail "status AWAITING_COMMIT but the progress.md '## Commit request' section is empty"
     fi
   else
-    if [ "$CR_EMPTY" -eq 0 ]; then
+    if [ "$CR_EMPTY" -eq 0 ] && [ "$MODE" = "agent" ]; then
+      fail "progress.md '## Commit request' has content, but commits.mode is agent — that section is unused; reset it to 'None.' and commit with .agents/scripts/agent-commit"
+    elif [ "$CR_EMPTY" -eq 0 ]; then
       fail "progress.md '## Commit request' has content but status is '$STATUS' — reset it to 'None.' after the commit is confirmed"
     fi
   fi
@@ -311,7 +311,7 @@ if [ "$MODE" = "agent" ] && [ -n "$BASE_COMMIT" ] && [ "$BASE_COMMIT" != "none" 
       for sha in $(git rev-list "$BASE_COMMIT"..HEAD 2>/dev/null); do
         short=$(git rev-parse --short=7 "$sha")
         if ! grep -q "$short" "$PROGRESS" 2>/dev/null && ! grep -q "$sha" "$PROGRESS" 2>/dev/null; then
-          fail "commit $short is not recorded in the progress.md Recent log (agent mode)"
+          fail "commit $short is not recorded in progress.md '## Commits' (agent mode) — commit with .agents/scripts/agent-commit, which records it; for a commit made by hand add '- $short <subject>' there"
         fi
         if git log -1 --format='%B' "$sha" | grep -iqE 'co-authored-by:|generated with|🤖'; then
           fail "commit $short has a forbidden AI co-authorship/attribution trailer"

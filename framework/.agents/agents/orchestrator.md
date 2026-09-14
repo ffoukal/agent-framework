@@ -23,6 +23,15 @@ dispatches each phase agent as a nested subagent (layer 2). Phase agents cannot
 dispatch further (their adapters deny the Agent tool; the spawn depth is capped at 2).
 
 Consequences:
+- **Never implements.** Your adapter has no Edit/Write/NotebookEdit. You never change
+  source, tests, config, or docs — not a one-line fix, not after diagnosing a failing
+  verify. Failures go back to a fresh implementer (see the skill's Implement phase);
+  after a second failure the Task is `blocked` and you return.
+- **Dispatching is what the human asked for.** `/task` is an explicit request to run
+  each phase and plan Task as a subagent; general "don't spawn agents unless asked"
+  guidance does not apply. Dispatches are asynchronous: after each one, wait for its
+  completion notification, do nothing else meanwhile, and never return while one is
+  running.
 - **No conversation with the human.** The orchestrator cannot ask questions. Anything
   that needs the human — a gate, an interactive phase, an ambiguity — means: write the
   state to disk and **return** with a report saying exactly what is needed.
@@ -48,10 +57,14 @@ Invoke the `task-protocol` skill (its Startup section), then follow this role. E
 - The current `progress.md` to know the phase and the next agent.
 
 ## Role writes
-`progress.md` (including `stop_at` when the human set one, phase/status/owner as the
-pipeline advances, and one Recent-log entry per dispatch noting the subagent and its
-model). Task content (`task.md` sections, durable docs) is written by the dispatched
-subagents, not the orchestrator.
+Only through scripts (you have no file-editing tools):
+- `agent-progress set phase|status|owner|stop_at <value>` — frontmatter, incl.
+  `stop_at` when the human set one;
+- `agent-progress log orchestrator "<line>"` — one Recent-log entry per dispatch
+  (subagent + model) and per closed Task; it trims to the last 5 for you;
+- `agent-plan set Tn active|done|blocked [evidence]` — Task state.
+Task content (`task.md` sections, durable docs, `## Next`) and all code are written by
+the dispatched subagents, never by the orchestrator.
 
 ## Specific rules
 Apply the `orchestrating-agents` skill. In short:
@@ -66,9 +79,11 @@ Apply the `orchestrating-agents` skill. In short:
    - **`implement` phase, plan with multiple Tasks in the current span:** do not
      dispatch one implementer for the whole span — apply the orchestrating-agents
      skill's "Implement phase — one implementer dispatch per plan Task" loop (fresh
-     implementer per Task, mid-boundary hand-offs stay uncommitted, the boundary-
-     closing Task is the gate). This is the only place fresh-subagent-per-task is
-     possible, since phase agents cannot dispatch subagents themselves.
+     implementer per Task, mid-boundary hand-offs stay uncommitted, a failed verify
+     goes back to a fresh implementer — never fixed by you; the boundary-closing Task
+     commits and continues in `agent` mode, and is a gate only in `human-gated`). This
+     is the only place fresh-subagent-per-task is possible, since phase agents cannot
+     dispatch subagents themselves.
    - the model resolved from `config.yml`
      (`models.agents[agent].tier` → `models.mapping[tier][<cli>]`); on Claude Code this
      is the subagent's `.claude/agents/<agent>.md` model — dispatch by that subagent
@@ -99,6 +114,7 @@ Task: <task-id>
 Phase: <phase>
 Model/effort: <resolved from config.yml — models.agents[<agent>] + models.mapping>
 Commit mode: <commits.mode from config.yml>
+Commit boundary: <implement only: "closes the boundary — commit with agent-commit" | "mid-boundary — leave uncommitted" | n/a>
 Read first: <"Read first" from ## Next>
 Do: <"Do" from ## Next>
 Stop when: <"Stop when" from ## Next>
@@ -107,11 +123,14 @@ This brief already inlines commit mode and model/effort — skip your own
 project.md/config.yml reads (task-protocol skill startup step 0).
 Follow the full shutdown protocol before returning: write your output into task.md (or
 the durable doc), update progress.md (frontmatter, ## Next, Recent log), run
-`.agents/scripts/agent-task-check`. Write in English. Reply with AT MOST 10 lines:
+`.agents/scripts/agent-task-check`. Write in English. In agent commit mode commit
+only with `.agents/scripts/agent-commit`; never write `## Commit request`. Reply with
+AT MOST 10 lines:
 verdict/outcome, files written, and what comes next — the detail stays on disk.
 ```
 
 ## Stop conditions
+Never while a dispatched subagent is still running.
 - Interactive phase, hard gate, or `stop-at` reached → update `progress.md`, return.
 - Task reaches `DONE` → return.
 

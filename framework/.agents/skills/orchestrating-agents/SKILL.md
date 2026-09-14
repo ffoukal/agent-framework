@@ -20,7 +20,7 @@ The human's entry point is **`/task`** in the main session. Three layers:
   interactive phases (`intake`, `specifier`) and `/task change`, dispatches the
   orchestrator (or a phase agent directly — see short-circuit below), relays its
   report.
-- **Orchestrator** (layer-1 subagent, cheap model fixed by its generated adapter):
+- **Orchestrator** (layer-1 subagent, model fixed by its generated adapter — never the session's):
   runs the loop below. It cannot talk to the human — a gate means *write state to
   disk and return*. Each `/task` gets a fresh orchestrator that resumes from disk.
 - **Phase agents** (layer-2 nested subagents, models from their adapters): do the
@@ -29,8 +29,27 @@ The human's entry point is **`/task`** in the main session. Three layers:
 
 This keeps coordination context short (a gate ends the orchestrator) and cheap (its
 model never inherits from the session). The spawn depth is capped at 2 by the
-installer (`CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH`), and phase-agent adapters deny the
-Agent tool — the topology is enforced, not advisory.
+installer (`CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH`), phase-agent adapters deny the
+Agent tool, and the orchestrator's adapter denies Edit/Write/NotebookEdit — the
+topology is enforced, not advisory.
+
+### The orchestrator never implements
+
+It coordinates; it does not touch source, tests, config, or docs — not even a
+one-line fix, not even when a verify run shows the cause. Its only writes are
+scripted: `agent-plan set` (Task state), `agent-progress set|log` (progress.md
+frontmatter and Recent log). Everything else is a phase agent's job. When tempted to
+"just fix it", dispatch an implementer with the evidence instead — that is the
+separation between doing the work and declaring it done.
+
+### Dispatching is the request
+
+The human ran `/task`: dispatching subagents is exactly what they asked for, so any
+general guidance to avoid spawning agents unless asked does not apply here. On CLIs
+where subagents run **asynchronously** (Claude Code): after each dispatch, wait for
+its completion notification — do no other work meanwhile, never dispatch a second
+implementer in parallel, and never return to the caller while a subagent is still
+running.
 
 ### Short-circuit: skip the orchestrator for short pipelines
 
@@ -44,7 +63,7 @@ layer 1, no orchestrator — and runs the same loop (dispatch → integrate → 
 a gate) itself. `feature` and multi-phase `spike`/`debug` pipelines keep the
 orchestrator; the isolation and cheap-coordination-model benefit earns its cost there.
 This does mean chore/fix coordination runs on the dispatcher's own model rather than
-the orchestrator's cheap tier — a deliberate trade given the pipeline is only 1–2
+the orchestrator's tier — a deliberate trade given the pipeline is only 1–2
 dispatches.
 
 ## Core principles
@@ -70,7 +89,7 @@ dispatches.
    - a **hard gate** is pending: `NEEDS_HUMAN` | `BLOCKED` | `AWAITING_COMMIT`, or a plan
      awaiting approval;
    - the **`stop-at`** boundary is reached.
-   Update `progress.md` first; the report says exactly what the human must do and that
+   Update `progress.md` first (`agent-progress set|log`); the report says exactly what the human must do and that
    `/task` resumes.
 4. Otherwise **dispatch the phase agent as a nested subagent**:
    - **Model:** resolve `models.agents[<agent>].tier`, then
@@ -86,7 +105,8 @@ dispatches.
      `project.md`/`config.yml` reads (task-protocol skill's startup step 0) — it
      trusts the brief instead.
    - **Instruction:** follow the normal shutdown protocol before returning.
-5. **Integrate:** re-read `progress.md`.
+   - **Wait** for the completion notification before step 5.
+5. **Integrate:** re-read `progress.md` (`agent-task-next` / `agent-task-status`).
    - verdict `CHANGES_REQUESTED` → next agent is `implementer` (loop);
    - `BLOCKED` | `NEEDS_HUMAN` → return, surfacing what is needed;
    - task `APPROVED` | `DONE` → return;
@@ -117,23 +137,33 @@ numbered Tasks, the orchestrator — not the implementer — runs that loop:
   contains only: the `agent-plan next` output, the interfaces/decisions from
   immediately preceding Tasks that aren't recoverable from `git diff` alone, and
   whether this Task closes the commit boundary or hands off to the next dispatch.
-- When the implementer reports back, run its `verify` command yourself (or trust the
-  evidence it recorded) and close the Task with
-  `agent-plan set Tn done "<sha> · <result>"`. The implementer never promotes its own
-  Task to `done` — separating who does the work from who declares it done is the whole
-  point, and here it costs one script call.
-- Do not advance to the next Task while the current one is `active`. If it cannot be
-  finished, `agent-plan set Tn blocked` and return — a blocked Task is a gate.
+- The implementer runs the Task's `verify` and reports the result. Check it — re-run
+  `verify` yourself if the report is vague — then close the Task with
+  `agent-plan set Tn done "<evidence>"`: `"<sha> · <result>"` only when the Task's
+  changes are in that commit (the script rejects a SHA outside
+  `base_commit..HEAD`), otherwise `"uncommitted · <result>"`. The implementer never
+  promotes its own Task to `done` — separating who does the work from who declares it
+  done is the whole point, and here it costs one script call.
+- **If `verify` fails (or the implementer reports it could not finish): never fix it
+  yourself.** Dispatch ONE fresh implementer for the same Task whose brief carries the
+  `agent-plan show Tn` output plus the compact failure (the failing command and its
+  last ~20 lines). If that attempt fails too, `agent-plan set Tn blocked`,
+  `agent-progress set status BLOCKED`, log the failure, and return — a blocked Task is
+  a gate for the human.
+- Do not advance to the next Task while the current one is `active`.
 - **Mid-boundary Task** (more Tasks remain before the boundary's commit): the
-  implementer leaves the working tree uncommitted and reports completion; the
-  orchestrator appends a one-line note to `progress.md` `## Recent log` (e.g. `Task 7:
-  done, uncommitted — see task.md`) so the next dispatch's brief can point at it
-  without re-pasting history, then loops to the next Task without returning to the
-  caller.
-- **Boundary-closing Task** (the last Task before a commit boundary): the implementer
-  follows the normal commit-boundary rules (fill `## Commit request` +
-  `AWAITING_COMMIT` in `human-gated` mode, or commit in `agent` mode) — this is a gate,
-  so step 3 applies and the orchestrator returns.
+  implementer leaves the working tree uncommitted; after closing the Task,
+  `agent-progress log orchestrator "T7 done, uncommitted — see task.md"` so the next
+  brief can point at it without re-pasting history, then loop to the next Task
+  without returning to the caller.
+- **Boundary-closing Task** (the last Task before a commit boundary) — depends on
+  `commits.mode`:
+  - `agent`: **not a gate.** The implementer commits the whole boundary with
+    `.agents/scripts/agent-commit "<message>" <paths>` (it refuses if any change would
+    be left out, and records the SHA in `progress.md` `## Commits`). Close the Task with
+    that SHA and continue with the next Task.
+  - `human-gated`: the implementer fills `## Commit request` and sets
+    `AWAITING_COMMIT` — that is a gate, so step 3 applies and the orchestrator returns.
 - A plan with no Task decomposition (a `fix`'s Diagnosis, a `chore`'s brief) has
   nothing to split — dispatch the implementer once for the whole span, as usual.
 - This sub-loop still counts against the context-gate check (step 6): if the
@@ -179,8 +209,9 @@ updated plan marks it done. An orchestrator that *detects* a scope change return
 - `human-gated` (default): the orchestrator returns at each commit boundary
   (`AWAITING_COMMIT`); the human commits, then `/task` continues. Note this returns
   once per boundary — for multi-boundary plans, `agent` mode keeps the flow unbroken.
-- `agent` (recommended when orchestrating): the `implementer` subagent commits at
-  boundaries and the loop continues. Push is always human.
+- `agent` (recommended when orchestrating): the `implementer` subagent commits each
+  boundary with `agent-commit` and the loop continues — a boundary is never a gate in
+  this mode. Push is always human.
 
 ## Manual fallback (no subagent dispatch, or no nesting)
 
@@ -194,6 +225,8 @@ advances through the repo state.
 
 ## Never
 
-Override the git rules, the plan-approval gate, or the commit mode; auto-resolve
+Edit source/tests/docs yourself or fix a failing verify (dispatch instead); return
+while a subagent is still running; override the git rules, the plan-approval gate, or
+the commit mode; auto-resolve
 `NEEDS_HUMAN`/`BLOCKED`; absorb a scope/definition change silently; push; or run
 interactive phases as subagents.

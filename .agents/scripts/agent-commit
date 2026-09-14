@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# agent-commit — the one way an agent commits a boundary in commits.mode: agent.
+# Framework-owned; replaced on update.
+#
+#   agent-commit "<message>" [<path>...] [--leave <path>]... [--task TASK-ID]
+#
+# Stages the given paths (none = commit what is already staged), then REFUSES if any
+# other change is left in the working tree (unstaged or untracked) — a boundary commit
+# that silently drops a test or a new file is worse than no commit. Pass --leave for
+# each path you deliberately leave out (e.g. the close-time resume/INDEX line).
+# Also refuses AI attribution trailers and human-gated mode. On success it appends
+# "<sha> <subject>" to the task's progress.md "## Commits" section (append-only, never
+# trimmed — agent-task-check matches commits against it) and prints the short SHA.
+set -eu
+
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+AGENTS_DIR=$(dirname "$SCRIPT_DIR")
+CONFIG="$AGENTS_DIR/project/config.yml"
+
+case "${1:-}" in -h|--help|'') sed -n '4,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+MSG=$1; shift
+
+PATHS=""; LEAVE=""; TASK_ID=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --leave) LEAVE="${LEAVE:+$LEAVE
+}${2:?--leave needs a path}"; shift 2 ;;
+    --task) TASK_ID=${2:-}; shift 2 ;;
+    *) PATHS="${PATHS:+$PATHS
+}$1"; shift ;;
+  esac
+done
+
+MODE=$(grep -E '^[[:space:]]*mode:' "$CONFIG" 2>/dev/null | head -1 \
+  | sed 's/#.*//' | sed 's/.*mode:[[:space:]]*//' | awk '{print $1}')
+if [ "${MODE:-human-gated}" != "agent" ]; then
+  echo "FAIL: commits.mode is '${MODE:-human-gated}' — agents do not commit; fill '## Commit request' and set AWAITING_COMMIT." >&2
+  exit 1
+fi
+if printf '%s' "$MSG" | grep -iqE 'co-authored-by:|generated with|🤖'; then
+  echo "FAIL: commit message carries an AI co-authorship/attribution trailer — remove it." >&2
+  exit 1
+fi
+
+if [ -z "$TASK_ID" ] && [ -f "$AGENTS_DIR/tasks/.current" ]; then
+  TASK_ID=$(tr -d '[:space:]' < "$AGENTS_DIR/tasks/.current")
+fi
+
+cd "$(git rev-parse --show-toplevel)"
+
+if [ -n "$PATHS" ]; then
+  printf '%s\n' "$PATHS" | while IFS= read -r p; do git add -A -- "$p"; done
+fi
+git diff --cached --quiet && { echo "FAIL: nothing staged to commit." >&2; exit 1; }
+
+# Anything still dirty (unstaged or untracked) that was not explicitly --leave'd?
+LEFT=$(git status --porcelain --untracked-files=all | awk '
+  { xy = substr($0, 1, 2); f = substr($0, 4); sub(/^.* -> /, "", f) }
+  xy == "??" || substr(xy, 2, 1) != " " { print f }')
+if [ -n "$LEAVE" ] && [ -n "$LEFT" ]; then
+  LEFT=$(printf '%s\n' "$LEFT" | LEAVE="$LEAVE" awk '
+    BEGIN { n = split(ENVIRON["LEAVE"], L, "\n"); for (i = 1; i <= n; i++) sub(/\/$/, "", L[i]) }
+    { for (i = 1; i <= n; i++) if ($0 == L[i] || index($0, L[i] "/") == 1) next; print }')
+fi
+if [ -n "$LEFT" ]; then
+  echo "FAIL: these changes would be left out of the boundary commit:" >&2
+  printf '%s\n' "$LEFT" | sed 's/^/  /' >&2
+  echo "  fix: add them to the paths, or pass --leave <path> for each one deliberately excluded." >&2
+  exit 1
+fi
+
+git commit -q -m "$MSG"
+SHA=$(git rev-parse --short=7 HEAD)
+SUBJECT=$(printf '%s\n' "$MSG" | head -1)
+
+P="$AGENTS_DIR/tasks/$TASK_ID/progress.md"
+if [ -n "$TASK_ID" ] && [ -f "$P" ]; then
+  TMP=$(mktemp)
+  if grep -qE '^## Commits[[:space:]]*$' "$P"; then
+    # Append at the end of "## Commits" (before the next ## section), dropping "None.".
+    awk -v entry="- $SHA $SUBJECT" '
+      { L[NR] = $0 }
+      /^## Commits[[:space:]]*$/ { s = NR }
+      s && NR > s && /^## / && !e { e = NR }
+      END {
+        if (!e) e = NR + 1
+        last = e - 1; while (last > s && L[last] ~ /^[[:space:]]*$/) last--
+        for (i = 1; i <= last; i++) if (!(i > s && L[i] ~ /^None\.?[[:space:]]*$/)) print L[i]
+        print entry
+        if (e <= NR) { print ""; for (i = e; i <= NR; i++) print L[i] }
+      }' "$P" > "$TMP"
+  else
+    # Older progress.md without the section: add it before the Recent log.
+    awk -v entry="- $SHA $SUBJECT" '
+      /^## Recent log[[:space:]]*$/ && !done { print "## Commits"; print entry; print ""; done = 1 }
+      { print }
+      END { if (!done) { print ""; print "## Commits"; print entry } }' "$P" > "$TMP"
+  fi
+  mv "$TMP" "$P"
+  echo "committed $SHA — recorded in $TASK_ID progress.md ## Commits"
+else
+  echo "committed $SHA — WARN: no active task, not recorded in progress.md" >&2
+fi

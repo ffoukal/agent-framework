@@ -34,10 +34,18 @@ stop_at: null            # optional: orchestrator halts before advancing past th
 None.
 
 ## Commit request
-<!-- Transient — human-gated mode only. While status is AWAITING_COMMIT this holds:
-     Proposed message (Conventional Commits, no AI co-authorship trailers) · Files to
-     include · Rationale. The next agent resets it to "None." after confirming the
-     human's commit. -->
+<!-- Transient — human-gated mode ONLY. In commits.mode: agent never write here
+     (agent-task-new sets it to "N/A (agent mode)"). While status is AWAITING_COMMIT
+     this holds: Proposed message (Conventional Commits, no AI co-authorship trailers) ·
+     Files to include · Rationale. The next agent resets it to "None." after confirming
+     the human's commit. -->
+None.
+
+## Commits
+<!-- Append-only, never trimmed: one "- <short sha> <subject>" per commit since
+     base_commit. agent-commit writes it (agent mode); in human-gated mode the agent
+     that resyncs after the human's commit adds the line. agent-task-check matches
+     commits against this file, so rotating the Recent log never loses one. -->
 None.
 
 ## Recent log
@@ -47,5 +55,6 @@ None.
        ### <ISO-8601 UTC> | <agent> | <cli> | <HEAD sha>
        - <action>
 
-     In agent commit mode, every commit (message + SHA) MUST be recorded here. This is
-     coordination state, not an audit trail — git history is the audit trail. -->
+     Prefer `agent-progress log <agent> "<line>"`: it appends and trims for you.
+     Commits go in "## Commits", not here. This is coordination state, not an audit
+     trail — git history is the audit trail. -->

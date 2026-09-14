@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# agent-progress — scripted writes to the active task's progress.md.
+# Framework-owned; replaced on update.
+#
+# Why a script: the orchestrator's Claude Code adapter denies Edit/Write (it must never
+# touch source code), so its few progress.md writes go through here instead. Any
+# role may use it; it also keeps the Recent log trimmed so nobody has to remember to.
+#
+#   agent-progress set <key> <value> [--task TASK-ID]   frontmatter key (bumps updated)
+#   agent-progress log <agent> <line>... [--task TASK-ID]  append a Recent log entry
+#                                                          (keeps the newest 5)
+#
+# Keys allowed for set: phase | status | owner | stop_at
+set -eu
+
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+AGENTS_DIR=$(dirname "$SCRIPT_DIR")
+KEEP=5
+
+usage() { sed -n '4,13p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+case "${1:-}" in -h|--help|'') usage 0 ;; esac
+CMD=$1; shift
+
+TASK_ID=""
+ARGS=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --task) TASK_ID=${2:-}; shift 2 ;;
+    *) ARGS="${ARGS:+$ARGS
+}$1"; shift ;;
+  esac
+done
+if [ -z "$TASK_ID" ] && [ -f "$AGENTS_DIR/tasks/.current" ]; then TASK_ID=$(tr -d "[:space:]" < "$AGENTS_DIR/tasks/.current"); fi
+[ -n "$TASK_ID" ] || { echo "error: no --task given and .agents/tasks/.current is empty" >&2; exit 2; }
+case "$TASK_ID" in .*|*[!A-Za-z0-9._-]*) echo "error: invalid task id '$TASK_ID'" >&2; exit 2 ;; esac
+P="$AGENTS_DIR/tasks/$TASK_ID/progress.md"
+[ -f "$P" ] || { echo "error: no progress.md at $P" >&2; exit 2; }
+
+arg() { printf '%s\n' "$ARGS" | sed -n "${1}p"; }
+rest() { printf '%s\n' "$ARGS" | sed -n "${1},\$p" | tr '\n' ' ' | sed 's/ $//'; }
+NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+TMP=$(mktemp)
+
+set_fm() {  # set_fm KEY VALUE — rewrite KEY in the frontmatter, keeping any "# comment"
+  awk -v k="$1" -v v="$2" '
+    NR == 1 && $0 ~ /^---[[:space:]]*$/ { c = 1; print; next }
+    c == 1 && /^---[[:space:]]*$/ { c = 2 }
+    c == 1 && match($0, "^" k ":[[:space:]]*") {
+      rest = substr($0, RLENGTH + 1); cm = ""
+      if (match(rest, /[[:space:]]+#.*$/)) cm = substr(rest, RSTART)
+      print k ": " v cm; found = 1; next
+    }
+    { print }
+    END { if (!found) exit 3 }' "$P" > "$TMP" || { rm -f "$TMP"; echo "error: key '$1' not in progress.md frontmatter" >&2; exit 2; }
+  mv "$TMP" "$P"
+}
+
+case "$CMD" in
+  set)
+    key=$(arg 1); val=$(rest 2)
+    [ -n "$key" ] && [ -n "$val" ] || usage 2
+    case "$key" in phase|status|owner|stop_at) : ;;
+      *) echo "error: key '$key' not settable (want phase|status|owner|stop_at)" >&2; exit 2 ;;
+    esac
+    set_fm "$key" "$val"
+    set_fm updated "$NOW"
+    echo "$key -> $val"
+    ;;
+
+  log)
+    agent=$(arg 1); line=$(rest 2)
+    [ -n "$agent" ] && [ -n "$line" ] || usage 2
+    head=$(git rev-parse --short HEAD 2>/dev/null || echo none)
+    # Append the entry at the end of "## Recent log", then drop the oldest beyond KEEP.
+    awk -v hdr="### $NOW | $agent | ${AGENT_CLI:-claude-code} | $head" -v body="- $line" -v keep="$KEEP" '
+      { L[NR] = $0 }
+      /^## Recent log[[:space:]]*$/ { s = NR }
+      s && NR > s && /^## / && !e { e = NR }
+      END {
+        if (!s) { for (i = 1; i <= NR; i++) print L[i]; print ""; print "## Recent log"; print ""; print hdr; print body; exit }
+        if (!e) e = NR + 1
+        last = e - 1; while (last > s && L[last] ~ /^[[:space:]]*$/) last--
+        n = 0; for (i = s + 1; i <= last; i++) if (L[i] ~ /^### /) st[++n] = i
+        drop = n + 1 - keep; cut = (drop > 0) ? st[drop + 1] : 0
+        for (i = 1; i <= last; i++) {
+          if (cut && i >= st[1] && i < cut) continue
+          print L[i]
+        }
+        print ""; print hdr; print body
+        if (e <= NR) { print ""; for (i = e; i <= NR; i++) print L[i] }
+      }' "$P" > "$TMP"
+    mv "$TMP" "$P"
+    set_fm updated "$NOW"
+    echo "logged: $line"
+    ;;
+
+  *) usage 2 ;;
+esac

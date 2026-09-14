@@ -139,7 +139,7 @@ Roles are plain Markdown in `.agents/agents/` — readable and runnable by any C
 
 ```text
 your session (any model)              pays only dispatch + short reports
- └── orchestrator (subagent, fast model)
+ └── orchestrator (subagent, standard model, no edit tools)
       ├── dispatches each phase as a nested subagent (model per adapter)
       └── gate → writes state to disk and RETURNS (never waits)
 ```
@@ -159,7 +159,7 @@ your session (any model)              pays only dispatch + short reports
 ```yaml
 models:
   agents:                    # tier + effort per agent
-    orchestrator: { tier: fast,      effort: low }
+    orchestrator: { tier: standard,  effort: medium }
     planner:      { tier: standard,  effort: medium }
     pr-splitter:  { tier: reasoning, effort: medium }
   mapping:                   # abstract tier -> concrete model per CLI
@@ -210,6 +210,8 @@ All framework-owned, in `.agents/scripts/`:
 | `agent-task-status` | State + brief; `--all` lists every task in one line each |
 | `agent-task-check` | Validate every protocol invariant (final step of shutdown) |
 | `agent-plan` | Feature-list state machine over the plan (`next`/`show`/`status`/`set`/`check`) |
+| `agent-progress` | Scripted `progress.md` writes (`set` frontmatter, `log` with auto-trim) — how the edit-less orchestrator writes |
+| `agent-commit` | Agent-mode boundary commit: refuses left-out changes, records the SHA in `## Commits` |
 | `agent-test` | Compact test runner (dispatcher) |
 | `agent-verify` | Compact verification gate (dispatcher) |
 | `agent-env-check` | Repo readiness report |

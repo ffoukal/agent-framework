@@ -36,7 +36,8 @@ Before acting, every agent MUST:
    the full diff of relevant files only; `git log <base_commit>..HEAD --oneline`.
 5. (Only when `commits.mode` is `human-gated`) If `progress.md` says
    `status: AWAITING_COMMIT`: compare HEAD against the last SHA in the Recent log.
-   If there are new commits, log "human committed <sha>" in the Recent log, reset the
+   If there are new commits, add each as `- <short sha> <subject>` to `## Commits`,
+   log "human committed <sha>" in the Recent log, reset the
    `## Commit request` section to `None.`, set status back to `IN_PROGRESS`, and
    continue. If there are NO new commits, stop and tell the human a commit is pending.
 6. If `progress.md` frontmatter `updated` is less than 15 minutes old and `owner` is
@@ -53,7 +54,8 @@ Before stopping, every agent MUST:
 2. Update `progress.md`: frontmatter (phase, status, owner, updated), `## Next` for
    the next agent — in "Agent to use", name the agent AND resolve its model/effort
    from `.agents/project/config.yml` (see Agent model tiers below) — and append a
-   compact entry to `## Recent log` (keep only the last ~5 entries).
+   compact entry to `## Recent log` — `agent-progress log <agent> "<line>"` appends and
+   keeps the last 5 for you.
 3. Run `.agents/scripts/agent-task-check <task-id>` and fix anything it reports.
 4. **At a commit boundary or task close only** (not every phase): run
    `.agents/scripts/agent-verify clean`. A session ends with the tree handoff-ready or
@@ -145,9 +147,13 @@ is paused.
   `## Commit request` section of `progress.md` and set status `AWAITING_COMMIT`.
 
 **If `commits.mode` is `agent`:**
-- Agents MAY run `git commit` at commit boundaries, and MUST record each commit
-  (message + SHA) in the `## Recent log` of `progress.md` immediately after. The
-  `## Commit request` section is not used.
+- Agents commit at commit boundaries ONLY via `.agents/scripts/agent-commit
+  "<message>" <paths...>`: it refuses to leave any change out of the boundary (use
+  `--leave <path>` for a deliberate exclusion such as the close-time resume) and
+  records `<sha> <subject>` in `progress.md` `## Commits` — append-only, never trimmed,
+  and what `agent-task-check` matches every commit since `base_commit` against. The
+  `## Commit request` section is not used — never write to it.
+- A commit boundary is not a gate in this mode: the pipeline continues after it.
 
 ### Stacked PRs (`gh stack`)
 
@@ -245,7 +251,7 @@ intake needs them.
 
 - `progress.md` stays short: `## Next` and `## Commit request` are overwritten in
   place, and `## Recent log` keeps only the last ~5 entries (drop the oldest when
-  adding).
+  adding). `## Commits` is the one append-only section (one line per commit).
 - `task.md` grows only in its append-oriented sections (Evolution, Implementation
   notes, Review rounds); a new review round replaces resolved findings instead of
   accumulating them verbatim.
@@ -290,7 +296,7 @@ Sessions run on limited quota. Every agent MUST:
   memory.
 
 Nested orchestration is already the cheap path: coordination runs on the
-orchestrator's own cheap model and dies at every gate, so the main session never
+orchestrator's own model (never the session's) and dies at every gate, so the main session never
 accumulates it. When quota is tight, the levers are: `/task step` (no multi-phase
 coordination at all), lowering tiers in `config.yml` `models.agents` (e.g. review of
 a `chore` on `fast`), and — on CLIs stuck with in-session coordination (no nesting) —
@@ -302,8 +308,8 @@ See **Git rules** above for who commits in each mode. In both modes the committa
 unit is the plan boundary or phase end (no micro-commits) and the working tree must be
 left "ready" (tests passing, nothing half-done). `human-gated`: the agent fills the
 `## Commit request` section of `progress.md`, sets `AWAITING_COMMIT`, stops; the human
-commits; the next agent resyncs (startup step 5). `agent`: the agent commits at the
-boundary and records message + SHA in the Recent log. Reviewer and pr-splitter operate
+commits; the next agent resyncs (startup step 5). `agent`: the agent commits the
+boundary with `agent-commit`, which records the SHA in `## Commits`. Reviewer and pr-splitter operate
 on `git diff <base_commit>..HEAD` the same in both modes, so a repo can switch modes
 without breaking in-flight tasks. Task bookkeeping never needs a commit at all —
 `.agents/tasks/` is gitignored (see Git rules).

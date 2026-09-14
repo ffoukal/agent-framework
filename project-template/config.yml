@@ -10,8 +10,8 @@ context:
                            # protocol and hand off (see AGENTS.md context budget)
 models:
   agents:                  # tier/effort per agent — single source of truth.
-    orchestrator:      { tier: fast,     effort: low }       # coordination is mechanical;
-    planner:           { tier: standard, effort: medium }    # subagents carry their own models
+    orchestrator:      { tier: standard, effort: medium }    # many-rule loop: on fast it took shortcuts;
+    planner:           { tier: standard, effort: medium }    # never implements (tools denied)
     reviewer:          { tier: standard, effort: medium }
     security-reviewer: { tier: standard, effort: medium }
     pr-splitter:       { tier: reasoning, effort: medium }
